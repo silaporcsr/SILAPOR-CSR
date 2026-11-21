@@ -1,0 +1,6 @@
+{
+  "name": "SILAPOR CSR — PT KAI Divre III Palembang",
+  "description": "Sistem Informasi Laporan Pertanggungjawaban CSR PT Kereta Api Indonesia (Persero) Divisi Regional III Palembang.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
