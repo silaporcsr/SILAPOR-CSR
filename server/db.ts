@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import Database from 'better-sqlite3';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -97,6 +98,76 @@ function createSamplePdfBuffer(title: string, subtitle: string): Buffer {
   }
   body += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
   return Buffer.from(body, 'utf8');
+}
+
+function crc32Png(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const t = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32Png(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crc]);
+}
+
+function createSampleReceiptPngBuffer(accentRgb: [number, number, number]): Buffer {
+  const width = 420;
+  const height = 260;
+  const raw = Buffer.alloc(height * (1 + width * 4));
+  const [ar, ag, ab] = accentRgb;
+
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (1 + width * 4);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x++) {
+      const px = rowStart + 1 + x * 4;
+      const border = x < 8 || x >= width - 8 || y < 8 || y >= height - 8;
+      const headerBar = y >= 16 && y <= 54 && x >= 18 && x <= width - 18;
+      const accentRule = y >= 58 && y <= 62 && x >= 18 && x <= width - 18;
+      const line1 = y >= 84 && y <= 94 && x >= 26 && x <= 260;
+      const line2 = y >= 112 && y <= 122 && x >= 26 && x <= 340;
+      const line3 = y >= 140 && y <= 150 && x >= 26 && x <= 300;
+      const totalBox = y >= 174 && y <= 216 && x >= 26 && x <= 230;
+      const stampRing =
+        Math.hypot(x - 335, y - 196) >= 26 && Math.hypot(x - 335, y - 196) <= 32;
+
+      if (border) {
+        raw[px] = 0; raw[px + 1] = 59; raw[px + 2] = 112; raw[px + 3] = 255;
+      } else if (headerBar) {
+        raw[px] = 0; raw[px + 1] = 59; raw[px + 2] = 112; raw[px + 3] = 255;
+      } else if (accentRule) {
+        raw[px] = ar; raw[px + 1] = ag; raw[px + 2] = ab; raw[px + 3] = 255;
+      } else if (totalBox) {
+        raw[px] = 241; raw[px + 1] = 245; raw[px + 2] = 249; raw[px + 3] = 255;
+      } else if (line1 || line2 || line3) {
+        raw[px] = 71; raw[px + 1] = 85; raw[px + 2] = 105; raw[px + 3] = 255;
+      } else if (stampRing) {
+        raw[px] = ar; raw[px + 1] = ag; raw[px + 2] = ab; raw[px + 3] = 255;
+      } else {
+        raw[px] = 255; raw[px + 1] = 255; raw[px + 2] = 255; raw[px + 3] = 255;
+      }
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', zlib.deflateSync(raw)),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 const SAMPLE_SIGNATURE_DATA_URL =
@@ -196,6 +267,7 @@ export function initializeDatabase(): void {
       statement_accepted INTEGER NOT NULL DEFAULT 0,
       signature_data_url TEXT NOT NULL DEFAULT '',
       stamp_data_url TEXT NOT NULL DEFAULT '',
+      org_logo_data_url TEXT NOT NULL DEFAULT '',
       is_draft INTEGER NOT NULL DEFAULT 1,
       submitted_at TEXT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -250,6 +322,7 @@ export function initializeDatabase(): void {
   ensureColumn('recipients', 'pic_position', "TEXT NOT NULL DEFAULT 'Penanggung Jawab'");
   ensureColumn('lpj_documents', 'notes', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('lpj_submissions', 'stamp_data_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('lpj_submissions', 'org_logo_data_url', "TEXT NOT NULL DEFAULT ''");
 
   const adminCount = (db.prepare('SELECT COUNT(*) as count FROM admins').get() as { count: number }).count;
   if (adminCount === 0) {
@@ -379,8 +452,10 @@ function seedInitialData(): void {
       'Kuitansi Pembayaran & Nota Pembelian Komputer',
       'Yayasan Pendidikan Cerdas Sriwijaya | TA 2026',
     );
+    const img1c = createSampleReceiptPngBuffer([245, 130, 32]);
     insertDocument.run(s1Id, 'LPJ utama', 'LPJ_Utama_YPCS_2026.pdf', 'application/pdf', pdf1a.length, pdf1a);
     insertDocument.run(s1Id, 'Kuitansi pembayaran', 'Kuitansi_Bermeterai_YPCS.pdf', 'application/pdf', pdf1b.length, pdf1b);
+    insertDocument.run(s1Id, 'Nota pembelian', 'Nota_Toko_Buku_YPCS.png', 'image/png', img1c.length, img1c);
     insertHistory.run(
       r1.lastInsertRowid,
       s1Id,
@@ -451,8 +526,10 @@ function seedInitialData(): void {
       'Nota Pembelian Mesin Pencacah & Bibit',
       'Total Realisasi: Rp 64.250.000 | Koperasi Tani Bumi Prabumulih',
     );
+    const img2c = createSampleReceiptPngBuffer([245, 130, 32]);
     insertDocument.run(s2Id, 'LPJ utama', 'LPJ_Utama_Koptan_Prabumulih_2026.pdf', 'application/pdf', pdf2a.length, pdf2a);
     insertDocument.run(s2Id, 'Nota pembelian', 'Nota_Pembelian_Mesin_Kompos.pdf', 'application/pdf', pdf2b.length, pdf2b);
+    insertDocument.run(s2Id, 'Kuitansi pembayaran', 'Kwitansi_Mesin_Kompos_Prabumulih.png', 'image/png', img2c.length, img2c);
     insertHistory.run(
       r2.lastInsertRowid,
       s2Id,

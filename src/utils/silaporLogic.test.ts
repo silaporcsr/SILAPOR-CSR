@@ -9,6 +9,7 @@ import {
   computeMonitoringStatus,
   parseApplicantAccessInput,
   resolvePublicBaseUrl,
+  sortDocumentsForFullLpj,
   validateLpjSubmission,
 } from './silaporLogic';
 
@@ -192,3 +193,28 @@ test('validateLpjSubmission requires all mandatory fields and documents while st
   assert.ok(missingEmailAndDoc.missingFields.includes('Dokumen Pendukung (min. 1 berkas)'));
   assert.ok(missingEmailAndDoc.missingFields.includes('Jumlah Penerima Manfaat (min. 1 orang)'));
 });
+
+test('sortDocumentsForFullLpj places LPJ utama first followed by financial proofs and photos', () => {
+  const sorted = sortDocumentsForFullLpj([
+    { id: 10, category: 'Dokumentasi kegiatan' },
+    { id: 5, category: 'Nota pembelian' },
+    { id: 12, category: 'LPJ utama' },
+    { id: 2, category: 'Kuitansi pembayaran' },
+    { id: 1, category: 'Dokumen pendukung lainnya' },
+  ]);
+  assert.deepEqual(
+    sorted.map((d) => d.id),
+    [12, 5, 2, 10, 1],
+  );
+});
+
+import { isImageDocument } from './silaporLogic.ts';
+
+test('isImageDocument identifies PNG, JPG, WEBP receipts regardless of mime fallback', () => {
+  assert.equal(isImageDocument('image/png', 'kwitansi.png'), true);
+  assert.equal(isImageDocument('image/jpeg', 'nota_toko.JPG'), true);
+  assert.equal(isImageDocument('application/octet-stream', 'bukti_transfer.webp'), true);
+  assert.equal(isImageDocument('application/pdf', 'LPJ_Utama.pdf'), false);
+});
+
+

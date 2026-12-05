@@ -37,13 +37,21 @@ const upload = multer({
     fileSize: 10 * 1024 * 1024, // 10 MB
   },
   fileFilter: (_req, file, cb) => {
-    const allowedMime = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png'];
+    const allowedMime = [
+      'application/pdf',
+      'image/jpeg',
+      'image/jpg',
+      'image/pjpeg',
+      'image/png',
+      'image/x-png',
+      'image/webp',
+    ];
     const ext = path.extname(file.originalname).toLowerCase();
-    const allowedExt = ['.pdf', '.jpg', '.jpeg', '.png'];
-    if (allowedMime.includes(file.mimetype) && allowedExt.includes(ext)) {
+    const allowedExt = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
+    if (allowedMime.includes(file.mimetype.toLowerCase()) && allowedExt.includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Format dokumen harus PDF, JPG, JPEG, atau PNG (maksimal 10 MB).'));
+      cb(new Error('Format dokumen harus PDF, JPG, JPEG, PNG, atau WEBP (maksimal 10 MB).'));
     }
   },
 });
@@ -295,7 +303,17 @@ app.post('/api/applicant/portal/:regCode/save', (req, res) => {
   const statementAccepted = req.body?.statement_accepted ? 1 : 0;
   const signatureDataUrl = String(req.body?.signature_data_url || '').trim();
   const stampDataUrl = String(req.body?.stamp_data_url || '').trim();
+  const orgLogoDataUrl = String(req.body?.org_logo_data_url || '').trim();
   const rawExpenses = Array.isArray(req.body?.expenses) ? req.body.expenses : [];
+
+  if (orgLogoDataUrl.toLowerCase().startsWith('data:application/pdf')) {
+    res.status(400).json({ error: 'Format PDF tidak diperbolehkan untuk logo lembaga. Unggah gambar PNG, JPG, WEBP, atau SVG.' });
+    return;
+  }
+  if (stampDataUrl.toLowerCase().startsWith('data:application/pdf')) {
+    res.status(400).json({ error: 'Format PDF tidak diperbolehkan untuk cap/stempel lembaga. Unggah gambar PNG, JPG, WEBP, atau SVG.' });
+    return;
+  }
 
   const cleanedExpenses = rawExpenses
     .map((item: Record<string, unknown>, index: number) => {
@@ -395,6 +413,7 @@ app.post('/api/applicant/portal/:regCode/save', (req, res) => {
           statement_accepted = ?,
           signature_data_url = ?,
           stamp_data_url = ?,
+          org_logo_data_url = ?,
           is_draft = ?,
           submitted_at = CASE WHEN ? = 0 THEN ? ELSE submitted_at END,
           updated_at = ?
@@ -422,6 +441,7 @@ app.post('/api/applicant/portal/:regCode/save', (req, res) => {
         statementAccepted,
         signatureDataUrl,
         stampDataUrl,
+        orgLogoDataUrl,
         isDraft ? 1 : 0,
         isDraft ? 1 : 0,
         nowIso,
@@ -436,8 +456,8 @@ app.post('/api/applicant/portal/:regCode/save', (req, res) => {
             recipient_id, receipt_number, lpj_number, report_day, report_date, report_month, report_year,
             organization_name, organization_address, pic_name, pic_position, pic_phone, pic_email,
             activity_summary, beneficiary_count, total_expenditure, realization_pct,
-            remaining_funds, sign_place, sign_date, statement_accepted, signature_data_url, stamp_data_url, is_draft, submitted_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            remaining_funds, sign_place, sign_date, statement_accepted, signature_data_url, stamp_data_url, org_logo_data_url, is_draft, submitted_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           recipient.id,
@@ -463,6 +483,7 @@ app.post('/api/applicant/portal/:regCode/save', (req, res) => {
           statementAccepted,
           signatureDataUrl,
           stampDataUrl,
+          orgLogoDataUrl,
           isDraft ? 1 : 0,
           isDraft ? null : nowIso,
           nowIso,
@@ -1285,11 +1306,12 @@ app.post('/api/admin/restore', requireAdminAuth, (req, res) => {
 
     const insSub = db.prepare(`
       INSERT INTO lpj_submissions (
-        id, recipient_id, receipt_number, lpj_number, report_date, organization_name,
-        organization_address, pic_name, pic_position, pic_phone, pic_email,
+        id, recipient_id, receipt_number, lpj_number, report_day, report_date, report_month, report_year,
+        organization_name, organization_address, pic_name, pic_position, pic_phone, pic_email,
         activity_summary, beneficiary_count, total_expenditure, realization_pct,
-        remaining_funds, statement_accepted, signature_data_url, is_draft, submitted_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        remaining_funds, sign_place, sign_date, statement_accepted, signature_data_url,
+        stamp_data_url, org_logo_data_url, is_draft, submitted_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const s of payload.lpj_submissions || []) {
       insSub.run(
@@ -1297,7 +1319,10 @@ app.post('/api/admin/restore', requireAdminAuth, (req, res) => {
         s.recipient_id,
         s.receipt_number || null,
         s.lpj_number || '',
+        s.report_day || '',
         s.report_date || '',
+        s.report_month || '',
+        s.report_year || '',
         s.organization_name || '',
         s.organization_address || '',
         s.pic_name || '',
@@ -1309,8 +1334,12 @@ app.post('/api/admin/restore', requireAdminAuth, (req, res) => {
         s.total_expenditure || 0,
         s.realization_pct || 0,
         s.remaining_funds || 0,
+        s.sign_place || 'Palembang',
+        s.sign_date || '',
         s.statement_accepted || 0,
         s.signature_data_url || '',
+        s.stamp_data_url || '',
+        s.org_logo_data_url || '',
         s.is_draft ?? 1,
         s.submitted_at || null,
         s.updated_at || new Date().toISOString(),

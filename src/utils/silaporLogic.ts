@@ -1,4 +1,4 @@
-import type { MonitoringCategory } from '../types';
+import type { LpjDocumentItem, MonitoringCategory } from '../types';
 
 export interface ParsedAccessInput {
   regCode: string;
@@ -445,3 +445,32 @@ export function validateLpjSubmission(input: LpjValidationInput): LpjValidationR
         : '',
   };
 }
+
+const DOCUMENT_CATEGORY_ORDER: Record<string, number> = {
+  'LPJ utama': 1,
+  'Nota pembelian': 2,
+  'Kuitansi pembayaran': 3,
+  'Bukti transfer': 4,
+  'Dokumentasi kegiatan': 5,
+  'Foto barang/hasil kegiatan': 6,
+  'Dokumen pendukung lainnya': 7,
+};
+
+export function sortDocumentsForFullLpj<T extends Pick<LpjDocumentItem, 'id' | 'category'>>(
+  documents: T[],
+): T[] {
+  return [...documents].sort((a, b) => {
+    const orderA = DOCUMENT_CATEGORY_ORDER[a.category] ?? 99;
+    const orderB = DOCUMENT_CATEGORY_ORDER[b.category] ?? 99;
+    if (orderA !== orderB) return orderA - orderB;
+    return a.id - b.id;
+  });
+}
+
+export function isImageDocument(mimeType?: string | null, fileName?: string | null): boolean {
+  const mime = (mimeType || '').toLowerCase();
+  const name = (fileName || '').toLowerCase();
+  return mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
+}
+
+

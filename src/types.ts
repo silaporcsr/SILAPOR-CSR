@@ -128,6 +128,7 @@ export interface LpjSubmission {
   statement_accepted: number;
   signature_data_url: string;
   stamp_data_url?: string;
+  org_logo_data_url?: string;
   is_draft: number;
   submitted_at: string | null;
   updated_at: string;

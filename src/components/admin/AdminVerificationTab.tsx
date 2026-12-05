@@ -3,16 +3,22 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
-  Eye,
   FileCheck,
-  FileText,
   History,
+  Printer,
   RotateCcw,
   Search,
   X,
 } from 'lucide-react';
-import type { ApplicantPortalPayload, LpjDocumentItem } from '../../types';
+import type { ApplicantPortalPayload } from '../../types';
+import {
+  downloadFullLpjPdf,
+  generateFullLpjPdf,
+  type GeneratedPdfResult,
+} from '../../utils/pdfExport';
 import { formatDateId, formatRupiah } from '../../utils/silaporLogic';
+import { DocumentAttachmentsGallery } from '../DocumentAttachmentsGallery';
+import { PdfPrintModal } from '../PdfPrintModal';
 import { getStatusTextClass, type AdminRecipientRow } from './AdminShared';
 
 interface AdminVerificationTabProps {
@@ -46,7 +52,8 @@ export const AdminVerificationTab: React.FC<AdminVerificationTabProps> = ({
   const [decisionMessage, setDecisionMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
-  const [previewDoc, setPreviewDoc] = useState<LpjDocumentItem | null>(null);
+  const [pdfBusyText, setPdfBusyText] = useState('');
+  const [printPdfResult, setPrintPdfResult] = useState<GeneratedPdfResult | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<VerifyStatusFilter>('Semua');
 
@@ -88,7 +95,6 @@ export const AdminVerificationTab: React.FC<AdminVerificationTabProps> = ({
       setDetail(null);
       setDetailError('');
       setDecisionMessage(null);
-      setPreviewDoc(null);
       return;
     }
 
@@ -125,23 +131,40 @@ export const AdminVerificationTab: React.FC<AdminVerificationTabProps> = ({
   }, [activeId, token]);
 
   useEffect(() => {
-    if (activeId === null && !previewDoc) return;
+    if (activeId === null) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (previewDoc) {
-          setPreviewDoc(null);
-        } else if (activeId !== null) {
-          onSelectRecipientId(null);
-        }
+      if (e.key === 'Escape' && activeId !== null) {
+        onSelectRecipientId(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeId, previewDoc, onSelectRecipientId]);
+  }, [activeId, onSelectRecipientId]);
 
   const closeVerificationModal = () => {
-    setPreviewDoc(null);
+    setPrintPdfResult(null);
     onSelectRecipientId(null);
+  };
+
+  const handleDownloadFullPdf = async () => {
+    if (!detail || pdfBusyText) return;
+    setPdfBusyText('Menyusun PDF...');
+    try {
+      await downloadFullLpjPdf(detail, (msg) => setPdfBusyText(msg));
+    } finally {
+      setPdfBusyText('');
+    }
+  };
+
+  const handleOpenPrintPdf = async () => {
+    if (!detail || pdfBusyText) return;
+    setPdfBusyText('Menyiapkan cetak...');
+    try {
+      const res = await generateFullLpjPdf(detail, (msg) => setPdfBusyText(msg));
+      setPrintPdfResult(res);
+    } finally {
+      setPdfBusyText('');
+    }
   };
 
   const handleDecision = async (decision: 'approve' | 'revision') => {
@@ -379,14 +402,41 @@ export const AdminVerificationTab: React.FC<AdminVerificationTabProps> = ({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={closeVerificationModal}
-                aria-label="Tutup jendela verifikasi"
-                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-800 cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {detail?.submission && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={Boolean(pdfBusyText)}
+                      onClick={handleOpenPrintPdf}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#003B70] bg-white hover:bg-slate-50 text-[#003B70] text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Pratinjau &amp; Cetak</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(pdfBusyText)}
+                      onClick={handleDownloadFullPdf}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#003B70] hover:bg-[#002B52] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">
+                        {pdfBusyText ? 'Memproses...' : 'Unduh LPJ Utuh (PDF)'}
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={closeVerificationModal}
+                  aria-label="Tutup jendela verifikasi"
+                  className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-800 cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Modal Body */}
@@ -483,53 +533,30 @@ export const AdminVerificationTab: React.FC<AdminVerificationTabProps> = ({
                   {/* Documents & Signature */}
                   <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
                     <h3 className="text-base font-extrabold text-[#003B70]">
-                      Lampiran Dokumen &amp; Tanda Tangan ({detail.documents.length} Berkas)
+                      Lampiran Dokumen, Foto Bukti &amp; Tanda Tangan ({detail.documents.length}{' '}
+                      Berkas)
                     </h3>
 
-                    <div className="space-y-2">
-                      {detail.documents.map((doc) => (
-                        <div
-                          key={doc.id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3.5 py-2.5 text-sm"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <FileText className="w-4 h-4 text-[#0066A6] shrink-0" />
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-900 truncate">{doc.file_name}</p>
-                              <p className="text-xs text-slate-500">
-                                {doc.category} · {Math.max(1, Math.round(doc.file_size / 1024))} KB
-                              </p>
-                              {doc.notes && (
-                                <p className="text-xs text-slate-600 mt-0.5 italic">
-                                  Ket: {doc.notes}
-                                </p>
-                              )}
+                    <DocumentAttachmentsGallery documents={detail.documents} compact />
+
+                    {(detail.submission?.signature_data_url ||
+                      detail.submission?.stamp_data_url ||
+                      detail.submission?.org_logo_data_url) && (
+                      <div className="pt-2 flex flex-wrap gap-6">
+                        {detail.submission?.org_logo_data_url && (
+                          <div>
+                            <p className="text-xs font-bold text-slate-600 mb-1.5">
+                              Logo Lembaga Penerima
+                            </p>
+                            <div className="inline-block rounded-lg border border-slate-200 bg-white p-2">
+                              <img
+                                src={detail.submission.org_logo_data_url}
+                                alt="Logo lembaga pemohon"
+                                className="h-20 w-auto object-contain"
+                              />
                             </div>
                           </div>
-
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setPreviewDoc(doc)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Pratinjau</span>
-                            </button>
-                            <a
-                              href={`/api/documents/${doc.id}/download?download=1`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#003B70] text-white text-xs font-semibold hover:bg-[#002B52]"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Unduh</span>
-                            </a>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {(detail.submission?.signature_data_url || detail.submission?.stamp_data_url) && (
-                      <div className="pt-2 flex flex-wrap gap-6">
+                        )}
                         {detail.submission?.signature_data_url && (
                           <div>
                             <p className="text-xs font-bold text-slate-600 mb-1.5">
@@ -670,51 +697,13 @@ export const AdminVerificationTab: React.FC<AdminVerificationTabProps> = ({
         </div>
       )}
 
-      {/* Document Preview Modal */}
-      {previewDoc && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Pratinjau dokumen ${previewDoc.file_name}`}
-          className="fixed inset-0 z-[60] bg-slate-900/75 flex items-center justify-center p-4"
-          onClick={() => setPreviewDoc(null)}
-        >
-          <div
-            className="bg-white rounded-xl border border-slate-200 max-w-4xl w-full h-[85vh] flex flex-col overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-[#003B70] truncate">{previewDoc.file_name}</p>
-                <p className="text-xs text-slate-500">{previewDoc.category}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewDoc(null)}
-                aria-label="Tutup pratinjau dokumen"
-                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex-1 bg-slate-100 overflow-auto flex items-center justify-center p-3">
-              {previewDoc.mime_type.startsWith('image/') ? (
-                <img
-                  src={`/api/documents/${previewDoc.id}/download`}
-                  alt={previewDoc.file_name}
-                  className="max-w-full max-h-full object-contain rounded"
-                />
-              ) : (
-                <iframe
-                  title={previewDoc.file_name}
-                  src={`/api/documents/${previewDoc.id}/download`}
-                  className="w-full h-full rounded border border-slate-300 bg-white"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <PdfPrintModal
+        open={Boolean(printPdfResult)}
+        blob={printPdfResult?.blob || null}
+        filename={printPdfResult?.filename || 'LPJ-SILAPOR-CSR.pdf'}
+        pageCount={printPdfResult?.pageCount}
+        onClose={() => setPrintPdfResult(null)}
+      />
     </div>
   );
 };

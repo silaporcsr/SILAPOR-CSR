@@ -5,9 +5,9 @@ import {
   CheckCircle2,
   Download,
   Eye,
-  FileText,
   KeyRound,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   Send,
@@ -22,7 +22,12 @@ import {
   type LpjExpenseItem,
   type SystemSettings,
 } from '../types';
-import { downloadBuktiPengirimanPdf, downloadSuratPengantarPdf } from '../utils/pdfExport';
+import {
+  downloadBuktiPengirimanPdf,
+  downloadFullLpjPdf,
+  generateFullLpjPdf,
+  type GeneratedPdfResult,
+} from '../utils/pdfExport';
 import {
   calculateExpenseMetrics,
   formatDateId,
@@ -30,7 +35,10 @@ import {
   parseApplicantAccessInput,
   validateLpjSubmission,
 } from '../utils/silaporLogic';
+import { DocumentAttachmentsGallery } from './DocumentAttachmentsGallery';
 import { KaiLogo } from './KaiLogo';
+import { OrgLogoUpload } from './OrgLogoUpload';
+import { PdfPrintModal } from './PdfPrintModal';
 import { SignaturePad } from './SignaturePad';
 import { StampUpload } from './StampUpload';
 
@@ -123,12 +131,15 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
   const [statementAccepted, setStatementAccepted] = useState(false);
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
   const [stampDataUrl, setStampDataUrl] = useState('');
+  const [orgLogoDataUrl, setOrgLogoDataUrl] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null,
   );
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [pdfBusyText, setPdfBusyText] = useState('');
+  const [printPreviewPdf, setPrintPreviewPdf] = useState<GeneratedPdfResult | null>(null);
 
   const hydrateFromBundle = (data: ApplicantPortalPayload, preserveReceipt = false) => {
     setBundle(data);
@@ -159,6 +170,7 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
     setStatementAccepted(Boolean(submission?.statement_accepted));
     setSignatureDataUrl(submission?.signature_data_url || '');
     setStampDataUrl(submission?.stamp_data_url || '');
+    setOrgLogoDataUrl(submission?.org_logo_data_url || '');
 
     if (
       preserveReceipt ||
@@ -423,6 +435,7 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
           statement_accepted: statementAccepted,
           signature_data_url: signatureDataUrl,
           stamp_data_url: stampDataUrl,
+          org_logo_data_url: orgLogoDataUrl,
         }),
       });
       const json = await res.json();
@@ -450,6 +463,65 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
     setShowReceiptView(false);
     setActionMessage(null);
     setVerifyError('');
+  };
+
+  const buildCurrentDraftBundle = (): ApplicantPortalPayload | null => {
+    if (!bundle) return null;
+    return {
+      ...bundle,
+      expenses,
+      submission: {
+        id: bundle.submission?.id || 0,
+        recipient_id: bundle.recipient.id,
+        receipt_number: bundle.submission?.receipt_number || null,
+        lpj_number: lpjNumber,
+        report_day: reportDay,
+        report_date: reportDate,
+        report_month: reportMonth,
+        report_year: reportYear,
+        organization_name: organizationName,
+        organization_address: organizationAddress,
+        pic_name: picName,
+        pic_position: picPosition,
+        pic_phone: picPhone,
+        pic_email: picEmail,
+        activity_summary: activitySummary,
+        beneficiary_count: beneficiaryCount,
+        total_expenditure: expenseMetrics.totalExpenditure,
+        realization_pct: expenseMetrics.realizationPct,
+        remaining_funds: expenseMetrics.remainingFunds,
+        sign_place: signPlace,
+        sign_date: signDate,
+        statement_accepted: statementAccepted ? 1 : 0,
+        signature_data_url: signatureDataUrl,
+        stamp_data_url: stampDataUrl,
+        org_logo_data_url: orgLogoDataUrl,
+        is_draft: bundle.submission?.is_draft ?? 1,
+        submitted_at: bundle.submission?.submitted_at || null,
+        updated_at: bundle.submission?.updated_at || new Date().toISOString(),
+      },
+    };
+  };
+
+  const handleDownloadFullPdf = async (targetBundle: ApplicantPortalPayload | null) => {
+    if (!targetBundle || pdfBusyText) return;
+    setPdfBusyText('Menyusun PDF LPJ lengkap...');
+    try {
+      await downloadFullLpjPdf(targetBundle, (msg) => setPdfBusyText(msg));
+    } finally {
+      setPdfBusyText('');
+    }
+  };
+
+  const handleOpenPrintPreviewPdf = async (targetBundle: ApplicantPortalPayload | null) => {
+    if (!targetBundle || pdfBusyText) return;
+    setPdfBusyText('Menyiapkan pratinjau cetak...');
+    try {
+      const generated = await generateFullLpjPdf(targetBundle, (msg) => setPdfBusyText(msg));
+      setPrintPreviewPdf(generated);
+    } finally {
+      setPdfBusyText('');
+    }
   };
 
   const handleContextualBack = () => {
@@ -734,34 +806,61 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => downloadSuratPengantarPdf(bundle)}
-                    className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#003B70] hover:bg-[#002B52] text-white font-bold text-sm cursor-pointer"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>Unduh LPJ Penggunaan Bantuan (PDF)</span>
-                  </button>
+                {bundle.documents.length > 0 && (
+                  <div className="space-y-2.5 pt-2">
+                    <h3 className="text-sm font-extrabold text-[#003B70]">
+                      Lampiran Dokumen &amp; Bukti Gambar Terkirim ({bundle.documents.length} Berkas)
+                    </h3>
+                    <DocumentAttachmentsGallery documents={bundle.documents} compact />
+                  </div>
+                )}
 
-                  <button
-                    type="button"
-                    onClick={() => downloadBuktiPengirimanPdf(bundle)}
-                    className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#F58220] hover:bg-[#DF7012] text-white font-bold text-sm cursor-pointer"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>Unduh Bukti Pengiriman LPJ (PDF)</span>
-                  </button>
-
-                  {bundle.recipient.status !== 'Terverifikasi' && (
+                <div className="space-y-3 pt-2">
+                  {pdfBusyText && (
+                    <p className="text-xs font-semibold text-[#0066A6]">{pdfBusyText}</p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => setShowReceiptView(false)}
-                      className="inline-flex items-center gap-2 px-4 py-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm cursor-pointer"
+                      disabled={Boolean(pdfBusyText)}
+                      onClick={() => handleDownloadFullPdf(bundle)}
+                      className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#003B70] hover:bg-[#002B52] disabled:opacity-60 text-white font-bold text-sm cursor-pointer"
                     >
-                      <span>Perbarui Data LPJ</span>
+                      <Download className="w-4 h-4" />
+                      <span>
+                        {pdfBusyText ? 'Memproses PDF...' : 'Unduh LPJ Lengkap + Bukti (PDF)'}
+                      </span>
                     </button>
-                  )}
+
+                    <button
+                      type="button"
+                      disabled={Boolean(pdfBusyText)}
+                      onClick={() => handleOpenPrintPreviewPdf(bundle)}
+                      className="inline-flex items-center gap-2 px-5 py-3 rounded-lg border border-[#003B70] bg-white hover:bg-slate-50 disabled:opacity-60 text-[#003B70] font-bold text-sm cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Pratinjau &amp; Cetak PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => downloadBuktiPengirimanPdf(bundle)}
+                      className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#F58220] hover:bg-[#DF7012] text-white font-bold text-sm cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Unduh Bukti Pengiriman (PDF)</span>
+                    </button>
+
+                    {bundle.recipient.status !== 'Terverifikasi' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowReceiptView(false)}
+                        className="inline-flex items-center gap-2 px-4 py-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm cursor-pointer"
+                      >
+                        <span>Perbarui Data LPJ</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </section>
             )}
@@ -982,6 +1081,10 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
                       />
                     </div>
                   </div>
+
+                  <div className="mt-5 pt-5 border-t border-slate-100">
+                    <OrgLogoUpload value={orgLogoDataUrl} onChange={setOrgLogoDataUrl} />
+                  </div>
                 </section>
 
                 {/* Bagian B: Tabel Rincian Penggunaan Dana Dinamis */}
@@ -1148,13 +1251,13 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
                 {/* Bagian C: Unggah Dokumen Pendukung (Drag & Drop + Multi-File) */}
                 <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
                   <h2 className="font-display text-lg font-extrabold text-[#003B70] mb-1">
-                    Bagian C — Unggah Dokumen Pendukung (PDF / JPG / JPEG / PNG · Maks 10 MB){' '}
-                    <span className="text-red-600">*</span>
+                    Bagian C — Unggah Dokumen &amp; Foto Bukti Pendukung (PDF / JPG / PNG / WEBP · Maks
+                    10 MB) <span className="text-red-600">*</span>
                   </h2>
                   <p className="text-xs text-slate-500 mb-4">
-                    Minimal 1 berkas dokumen pendukung wajib diunggah. Pilih kategori dokumen, lalu
-                    seret &amp; jatuhkan (drag &amp; drop) berkas ke area unggah atau klik tombol
-                    pilih file.
+                    Minimal 1 berkas dokumen pendukung wajib diunggah (kuitansi, nota pembelian,
+                    bukti transfer, atau foto kegiatan). Pratinjau gambar langsung tampil di bawah
+                    dan ikut tercetak ke dalam file PDF LPJ utuh.
                   </p>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
@@ -1214,7 +1317,7 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
                       Seret &amp; lepas file ke sini untuk kategori &ldquo;{uploadCategory}&rdquo;
                     </p>
                     <p className="text-xs text-slate-500 mt-1 mb-4">
-                      Format PDF, JPG, JPEG, atau PNG (maks. 10 MB per berkas)
+                      Format PDF, JPG, JPEG, PNG, atau WEBP (maks. 10 MB per berkas)
                     </p>
                     <label className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0066A6] hover:bg-[#005288] text-white text-xs sm:text-sm font-bold cursor-pointer">
                       <Upload className="w-4 h-4" />
@@ -1222,7 +1325,7 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
                       <input
                         type="file"
                         multiple
-                        accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                        accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
                         onChange={handleFileInputChange}
                         disabled={uploadingFiles}
                         className="sr-only"
@@ -1236,53 +1339,11 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
                     </div>
                   )}
 
-                  <div className="mt-4 space-y-2">
-                    {bundle.documents.length === 0 ? (
-                      <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
-                        Belum ada dokumen pendukung yang diunggah.
-                      </p>
-                    ) : (
-                      bundle.documents.map((doc) => (
-                        <div
-                          key={doc.id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3.5 py-2.5 text-sm"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <FileText className="w-4 h-4 text-[#0066A6] shrink-0" />
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-900 truncate">{doc.file_name}</p>
-                              <p className="text-xs text-slate-500">
-                                {doc.category} · {Math.max(1, Math.round(doc.file_size / 1024))} KB
-                              </p>
-                              {doc.notes && (
-                                <p className="text-xs text-slate-600 mt-0.5 italic">
-                                  Ket: {doc.notes}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <a
-                              href={`/api/documents/${doc.id}/download`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-2.5 py-1 rounded border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                            >
-                              Lihat
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteDocument(doc.id)}
-                              aria-label={`Hapus dokumen ${doc.file_name}`}
-                              className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                      ))
-                    )}
+                  <div className="mt-5">
+                    <DocumentAttachmentsGallery
+                      documents={bundle.documents}
+                      onDelete={handleDeleteDocument}
+                    />
                   </div>
                 </section>
 
@@ -1506,8 +1567,27 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
                 </ul>
               </div>
 
-              {(signatureDataUrl || stampDataUrl) && (
+              <div>
+                <h4 className="font-bold text-slate-800 mb-2">
+                  Lampiran Bukti &amp; Foto Pendukung ({bundle.documents.length} Berkas)
+                </h4>
+                <DocumentAttachmentsGallery documents={bundle.documents} compact />
+              </div>
+
+              {(orgLogoDataUrl || signatureDataUrl || stampDataUrl) && (
                 <div className="flex flex-wrap gap-6">
+                  {orgLogoDataUrl && (
+                    <div>
+                      <h4 className="font-bold text-slate-800 mb-2">Logo Lembaga (Cover)</h4>
+                      <div className="inline-block rounded-lg border border-slate-200 bg-white p-2">
+                        <img
+                          src={orgLogoDataUrl}
+                          alt="Pratinjau logo lembaga"
+                          className="h-16 w-auto object-contain"
+                        />
+                      </div>
+                    </div>
+                  )}
                   {signatureDataUrl && (
                     <div>
                       <h4 className="font-bold text-slate-800 mb-2">Tanda Tangan Penanggung Jawab</h4>
@@ -1536,13 +1616,22 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
               )}
             </div>
 
-            <div className="px-6 py-4 border-t border-slate-200 flex items-center justify-end gap-3 bg-slate-50">
+            <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-end gap-3 bg-slate-50">
               <button
                 type="button"
                 onClick={() => setPreviewModalOpen(false)}
                 className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 cursor-pointer"
               >
                 Tutup
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(pdfBusyText)}
+                onClick={() => handleOpenPrintPreviewPdf(buildCurrentDraftBundle())}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#003B70] bg-white hover:bg-slate-50 text-[#003B70] text-sm font-bold cursor-pointer disabled:opacity-60"
+              >
+                <Printer className="w-4 h-4" />
+                <span>{pdfBusyText ? 'Menyiapkan...' : 'Pratinjau & Cetak PDF'}</span>
               </button>
               <button
                 type="button"
@@ -1557,6 +1646,14 @@ export const ApplicantPortal: React.FC<ApplicantPortalProps> = ({
           </div>
         </div>
       )}
+
+      <PdfPrintModal
+        open={Boolean(printPreviewPdf)}
+        blob={printPreviewPdf?.blob || null}
+        filename={printPreviewPdf?.filename || 'LPJ-SILAPOR-CSR.pdf'}
+        pageCount={printPreviewPdf?.pageCount}
+        onClose={() => setPrintPreviewPdf(null)}
+      />
     </div>
   );
 };
